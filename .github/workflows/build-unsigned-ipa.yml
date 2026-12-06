@@ -1,0 +1,40 @@
+name: - Build DOLOMITE unsigned IPA
+         ↑ a stray "- " got inserted after the colon
+
+          if [ ! -d "ios/DOLOMITE.xcodeproj" ] && [ ! -d "DOLOMITE.xcodeproj" ]; then
+            ARCHIVE=""
+            for candidate in DOLOMITE.zip dolomite.zip; do
+              if [ -f "$candidate" ]; then ARCHIVE="$candidate"; break; fi
+            done
+            if [ -n "$ARCHIVE" ]; then
+              echo "::notice::No Xcode project found at the repository root; unpacking $ARCHIVE"
+              mkdir -p _unpacked
+              unzip -q "$ARCHIVE" -d _unpacked
+              # The archive may or may not have a single top-level folder.
+              NESTED=""
+              for d in _unpacked/*/; do
+                if [ -d "${d}ios/DOLOMITE.xcodeproj" ]; then NESTED="${d%/}"; break; fi
+                if [ -d "${d}DOLOMITE.xcodeproj" ]; then NESTED="${d%/}"; break; fi
+              done
+              if [ -n "$NESTED" ]; then
+                cp -R "$NESTED/." ./
+                rm -rf "$NESTED"
+              else
+                cp -R _unpacked/. ./
+              fi
+              rm -rf _unpacked
+              echo "::notice::Unpacked $ARCHIVE into the workspace"
+            fi
+          fi
+
+          if [ -d "ios/DOLOMITE.xcodeproj" ]; then
+            echo "dir=ios" >> "$GITHUB_OUTPUT"
+            echo "Using ios/ as the project directory"
+          elif [ -d "DOLOMITE.xcodeproj" ]; then
+            echo "dir=." >> "$GITHUB_OUTPUT"
+            echo "Using the repository root as the project directory"
+          else
+            echo "::error::DOLOMITE.xcodeproj not found (looked in ./ and ./ios/)"
+            ls -la
+            exit 1
+          fi
