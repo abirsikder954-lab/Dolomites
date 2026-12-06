@@ -1,40 +1,42 @@
-name: - Build DOLOMITE unsigned IPA
-         ↑ a stray "- " got inserted after the colon
+# DOLOMITE unsigned IPA build.
+# Paste-safe: keep this first line as a comment and do not add a "- " marker
+# after any "key:". A stray "- " turns the file into invalid YAML.
+name: Build DOLOMITE IPA
 
-          if [ ! -d "ios/DOLOMITE.xcodeproj" ] && [ ! -d "DOLOMITE.xcodeproj" ]; then
-            ARCHIVE=""
-            for candidate in DOLOMITE.zip dolomite.zip; do
-              if [ -f "$candidate" ]; then ARCHIVE="$candidate"; break; fi
-            done
-            if [ -n "$ARCHIVE" ]; then
-              echo "::notice::No Xcode project found at the repository root; unpacking $ARCHIVE"
-              mkdir -p _unpacked
-              unzip -q "$ARCHIVE" -d _unpacked
-              # The archive may or may not have a single top-level folder.
-              NESTED=""
-              for d in _unpacked/*/; do
-                if [ -d "${d}ios/DOLOMITE.xcodeproj" ]; then NESTED="${d%/}"; break; fi
-                if [ -d "${d}DOLOMITE.xcodeproj" ]; then NESTED="${d%/}"; break; fi
-              done
-              if [ -n "$NESTED" ]; then
-                cp -R "$NESTED/." ./
-                rm -rf "$NESTED"
-              else
-                cp -R _unpacked/. ./
-              fi
-              rm -rf _unpacked
-              echo "::notice::Unpacked $ARCHIVE into the workspace"
-            fi
-          fi
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
 
-          if [ -d "ios/DOLOMITE.xcodeproj" ]; then
-            echo "dir=ios" >> "$GITHUB_OUTPUT"
-            echo "Using ios/ as the project directory"
-          elif [ -d "DOLOMITE.xcodeproj" ]; then
-            echo "dir=." >> "$GITHUB_OUTPUT"
-            echo "Using the repository root as the project directory"
-          else
-            echo "::error::DOLOMITE.xcodeproj not found (looked in ./ and ./ios/)"
-            ls -la
-            exit 1
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build unsigned IPA
+        run: |
+          set -e
+          if [ ! -d ios/DOLOMITE.xcodeproj ] && [ ! -d DOLOMITE.xcodeproj ] && [ -f DOLOMITE.zip ]; then
+            unzip -q DOLOMITE.zip -d _up
+            cp -R _up/dolomite/. . 2>/dev/null || cp -R _up/. .
+            rm -rf _up
           fi
+          if [ -d ios/DOLOMITE.xcodeproj ]; then cd ios; fi
+          bash Tests/run_policy_tests.sh
+          xcodebuild -project DOLOMITE.xcodeproj -scheme DOLOMITE -configuration Release -sdk iphoneos -derivedDataPath "$RUNNER_TEMP/DD" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+          APP="$RUNNER_TEMP/DD/Build/Products/Release-iphoneos/DOLOMITE.app"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleDisplayName" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Info.plist"
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qry DOLOMITE-unsigned.ipa Payload
+          shasum -a 256 DOLOMITE-unsigned.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DOLOMITE-unsigned-ipa
+          path: ios/DOLOMITE-unsigned.ipa
