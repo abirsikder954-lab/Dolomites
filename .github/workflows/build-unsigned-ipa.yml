@@ -1,64 +1,101 @@
-name: Build unsigned IPA
+name: Build DOLOMITE unsigned IPA
 
 on:
   workflow_dispatch:
   push:
-    branches: [3106, main]
+    branches: [main]
   pull_request:
-    branches: [3106, main]
+    branches: [main]
 
 permissions:
   contents: write
 
 jobs:
   build:
+    name: Build DOLOMITE IPA
     runs-on: macos-15
+    defaults:
+      run:
+        working-directory: ios
     steps:
       - uses: actions/checkout@v4
 
       - name: Show Xcode and scheme
         run: |
           xcodebuild -version
-          xcodebuild -list -project ThreeOneOSSix.xcodeproj
+          xcodebuild -list -project DOLOMITE.xcodeproj
 
       - name: Policy tests
         run: bash Tests/run_policy_tests.sh
 
       - name: Build
         run: |
-          xcodebuild -project ThreeOneOSSix.xcodeproj -scheme 3106 \
+          set -o pipefail
+          xcodebuild -project DOLOMITE.xcodeproj -scheme DOLOMITE \
             -configuration Release -sdk iphoneos \
             -derivedDataPath "$RUNNER_TEMP/DerivedData" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-            build
+            build 2>&1 | tee "$RUNNER_TEMP/build.log" | tail -60
+          # The Swift diagnostic format is `file:line:col: error: message`.
+          # Match that shape, plus a bare `error:` at the start of a line, so
+          # source text that merely contains the word "error" is not a
+          # false positive.
+          if grep -qE '^[^ ]*\.swift:[0-9]+:[0-9]+: error: |^error: ' "$RUNNER_TEMP/build.log"; then
+            echo "::error::Build produced compiler errors"
+            grep -E '^[^ ]*\.swift:[0-9]+:[0-9]+: error: |^error: ' "$RUNNER_TEMP/build.log" | head -40
+            exit 1
+          fi
+          if ! grep -q "BUILD SUCCEEDED" "$RUNNER_TEMP/build.log"; then
+            echo "::error::BUILD SUCCEEDED not found in the build log"
+            exit 1
+          fi
 
       - name: Package unsigned IPA
         run: |
-          APP="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/3106.app"
+          APP="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/DOLOMITE.app"
+          if [[ ! -d "$APP" ]]; then
+            echo "::error::DOLOMITE.app not found at $APP"
+            exit 1
+          fi
           VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Info.plist")
           BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP/Info.plist")
+          DISPLAY=$(/usr/libexec/PlistBuddy -c "Print :CFBundleDisplayName" "$APP/Info.plist")
+          BUNDLE=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Info.plist")
+          echo "Display name: $DISPLAY"
+          echo "Bundle ID:    $BUNDLE"
+          echo "Version:      $VERSION ($BUILD)"
+
+          if [[ "$DISPLAY" != "DOLOMITE" ]]; then
+            echo "::error::Expected display name DOLOMITE, got '$DISPLAY'"
+            exit 1
+          fi
+          if [[ "$BUNDLE" != "com.dolomite.app" ]]; then
+            echo "::error::Expected bundle id com.dolomite.app, got '$BUNDLE'"
+            exit 1
+          fi
+
+          rm -rf Payload
           mkdir Payload
           cp -R "$APP" Payload/
-          zip -qry "3106-${VERSION}-unsigned.ipa" Payload
-          shasum -a 256 "3106-${VERSION}-unsigned.ipa"
-          echo "IPA=3106-${VERSION}-unsigned.ipa" >> "$GITHUB_ENV"
+          zip -qry "DOLOMITE-${VERSION}-unsigned.ipa" Payload
+          shasum -a 256 "DOLOMITE-${VERSION}-unsigned.ipa"
+          echo "IPA=DOLOMITE-${VERSION}-unsigned.ipa" >> "$GITHUB_ENV"
           echo "IPA_VERSION=${VERSION}" >> "$GITHUB_ENV"
           echo "IPA_BUILD=${BUILD}" >> "$GITHUB_ENV"
 
-      # Release-gate sentinel (issue #3): derive a >=16 byte string literal
-      # from the current source instead of maintaining a hardcoded constant.
-      # Swift -O inlines shorter interpolation fragments, so short probes are
-      # not reliable. Asserts the artifact was built from this source tree.
+      # Release-gate sentinel: derive a >=16 byte string literal from the
+      # current source instead of maintaining a hardcoded constant. Asserts the
+      # artifact was built from this source tree.
       - name: Verify artifact matches source
         run: |
-          APP="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/3106.app"
-          SENTINEL=$(grep -rhoE '"[A-Za-z0-9_./=-]{16,}"' ThreeOneOSSix --include='*.swift' \
+          APP="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/DOLOMITE.app"
+          SENTINEL=$(grep -rhoE '"[A-Za-z0-9_./=-]{16,}"' DOLOMITE --include='*.swift' \
             | head -1 | tr -d '"')
           if [[ -z "$SENTINEL" ]]; then
             echo "FAIL: no >=16 byte source sentinel found" >&2
             exit 1
           fi
-          COUNT=$(strings "$APP/3106" | grep -cF "$SENTINEL" || true)
+          COUNT=$(strings "$APP/DOLOMITE" | grep -cF "$SENTINEL" || true)
           if [[ "$COUNT" -lt 1 ]]; then
             echo "FAIL: release artifact missing source sentinel '$SENTINEL'" >&2
             echo "The packaged binary does not match the current source tree." >&2
@@ -69,5 +106,5 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: 3106-unsigned-ipa
-          path: "3106-*-unsigned.ipa"
+          name: DOLOMITE-unsigned-ipa
+          path: "ios/DOLOMITE-*-unsigned.ipa"
